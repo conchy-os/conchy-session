@@ -52,6 +52,16 @@ max_restarts = 10
 restart_window_secs = 60
 wait_for_wayland = false
 
+[[services]]
+name = "pipewire-pulse"
+command = "pipewire-pulse"
+args = []
+restart = "always"
+restart_delay_ms = 1000
+max_restarts = 10
+restart_window_secs = 60
+wait_for_wayland = false
+
 [idle]
 lock_secs = 300
 screen_off_secs = 330

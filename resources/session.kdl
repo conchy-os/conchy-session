@@ -30,6 +30,12 @@ service "wireplumber" {
     wait-for-wayland false
 }
 
+service "pipewire-pulse" {
+    command "pipewire-pulse"
+    restart "always"
+    wait-for-wayland false
+}
+
 service "conchy-config" {
     command "conchy-config"
     args "daemon"
