@@ -495,8 +495,8 @@ pub async fn run_logs_command(args: &LogsArgs) -> Result<()> {
         }
     }
 
-    let initial_offset = match print_initial_logs(&files, &log_path, tail_limit) {
-        Ok(offset) => offset,
+    let initial = match print_initial_logs(&files, &log_path, tail_limit) {
+        Ok(pos) => pos,
         Err(err) if err.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
         Err(err) => {
             return Err(err).with_context(|| format!("Failed to read logs for '{service}'"))
@@ -504,7 +504,7 @@ pub async fn run_logs_command(args: &LogsArgs) -> Result<()> {
     };
 
     if args.follow {
-        if let Err(err) = follow_log_file(&log_path, initial_offset).await {
+        if let Err(err) = follow_log_file(&log_path, initial).await {
             if err.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
             }
@@ -679,22 +679,32 @@ fn collect_log_files(base: &Path, include_rotated: bool) -> Vec<PathBuf> {
     files
 }
 
+struct InitialLogPosition {
+    offset: u64,
+    file_id: Option<(u64, u64)>,
+}
+
 fn print_initial_logs(
     files: &[PathBuf],
     primary_path: &Path,
     tail_lines: Option<usize>,
-) -> io::Result<u64> {
+) -> io::Result<InitialLogPosition> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut primary_offset = 0;
+    let mut primary_id = None;
 
     match tail_lines {
         None => {
             for path in files {
                 let mut f = File::open(path)?;
+                let id = (path == primary_path)
+                    .then(|| f.metadata().ok().map(|m| (m.dev(), m.ino())))
+                    .flatten();
                 let copied = io::copy(&mut f, &mut out)?;
                 if path == primary_path {
                     primary_offset = copied;
+                    primary_id = id;
                 }
             }
         }
@@ -702,6 +712,9 @@ fn print_initial_logs(
             let mut ring: VecDeque<Vec<u8>> = VecDeque::with_capacity(limit);
             for path in files {
                 let f = File::open(path)?;
+                let id = (path == primary_path)
+                    .then(|| f.metadata().ok().map(|m| (m.dev(), m.ino())))
+                    .flatten();
                 let mut file_bytes = 0u64;
                 let mut reader = BufReader::new(f);
                 let mut line = Vec::new();
@@ -719,6 +732,7 @@ fn print_initial_logs(
                 }
                 if path == primary_path {
                     primary_offset = file_bytes;
+                    primary_id = id;
                 }
             }
             for line in ring {
@@ -728,14 +742,23 @@ fn print_initial_logs(
     }
 
     out.flush()?;
-    Ok(primary_offset)
+    Ok(InitialLogPosition {
+        offset: primary_offset,
+        file_id: primary_id,
+    })
 }
 
-async fn follow_log_file(log_path: &Path, initial_offset: u64) -> io::Result<()> {
+async fn follow_log_file(log_path: &Path, initial: InitialLogPosition) -> io::Result<()> {
     let mut file = File::open(log_path)?;
     let meta = file.metadata()?;
     let mut current_id = (meta.dev(), meta.ino());
-    let mut offset = initial_offset.min(meta.len());
+    // If the active file was rotated or truncated between initial output and opening for
+    // follow, start from byte 0 so newly written lines on the new inode are never skipped.
+    let mut offset = match initial.file_id {
+        Some(id) if id != current_id => 0,
+        _ if meta.len() < initial.offset => 0,
+        _ => initial.offset,
+    };
     file.seek(SeekFrom::Start(offset))?;
 
     let mut sigterm = signal(SignalKind::terminate())?;

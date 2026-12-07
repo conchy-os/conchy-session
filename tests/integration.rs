@@ -173,6 +173,7 @@ fn test_logs_read_lines_and_rotated_archives() {
 
 #[test]
 fn test_logs_follow_handles_append_and_rotation() {
+    use std::sync::mpsc;
     let tmp = tempfile::tempdir().unwrap();
     let state_dir = tmp.path().join("state");
     let log_dir = state_dir.join("conchy").join("logs");
@@ -190,23 +191,50 @@ fn test_logs_follow_handles_append_and_rotation() {
         .unwrap();
 
     let stdout = child.stdout.take().unwrap();
-    let mut reader = BufReader::new(stdout);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 
-    let mut first = String::new();
-    reader.read_line(&mut first).unwrap();
+    let read_next = |step: &str, child: &mut std::process::Child| -> String {
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(line) => line,
+            Err(err) => {
+                let st = child.try_wait();
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("step {step} timed out ({err}); child={st:?}");
+            }
+        }
+    };
+
+    let first = read_next("first", &mut child);
     assert_eq!(first, "initial-line\n");
 
-    // Append to existing file
-    fs::write(&log_file, "initial-line\nappended-line\n").unwrap();
-    let mut second = String::new();
-    reader.read_line(&mut second).unwrap();
+    // Append to existing file (without truncating)
+    {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new().append(true).open(&log_file).unwrap();
+        writeln!(f, "appended-line").unwrap();
+    }
+    let second = read_next("second", &mut child);
     assert_eq!(second, "appended-line\n");
 
     // Rotate file and write to new inode
     fs::rename(&log_file, log_dir.join("conchy-shell.log.1")).unwrap();
     fs::write(&log_file, "after-rotation-line\n").unwrap();
-    let mut third = String::new();
-    reader.read_line(&mut third).unwrap();
+    let third = read_next("third", &mut child);
     assert_eq!(third, "after-rotation-line\n");
 
     let _ = child.kill();
