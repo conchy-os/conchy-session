@@ -5,8 +5,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info};
 
-use conchy_config::schema::session::{
-    default_session_kdl, parse_session_config, SessionConfig as KdlSessionConfig,
+use conchy_config::{
+    ast::merge_documents_mut,
+    schema::session::{
+        default_session_kdl, parse_session_config, IdleConfig as KdlIdleConfig,
+        SessionConfig as KdlSessionConfig,
+    },
+    store::{resolve_defaults_dir, resolve_system_dir},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -108,12 +113,60 @@ impl Default for SessionSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleConfig {
+    #[serde(default = "default_idle_lock_secs")]
+    pub lock_secs: u64,
+    #[serde(default = "default_idle_screen_off_secs")]
+    pub screen_off_secs: u64,
+    #[serde(default = "default_idle_suspend_secs")]
+    pub suspend_secs: u64,
+    #[serde(default = "default_true")]
+    pub suspend_on_battery_only: bool,
+}
+
+fn default_idle_lock_secs() -> u64 {
+    300
+}
+
+fn default_idle_screen_off_secs() -> u64 {
+    330
+}
+
+fn default_idle_suspend_secs() -> u64 {
+    900
+}
+
+impl Default for IdleConfig {
+    fn default() -> Self {
+        Self {
+            lock_secs: default_idle_lock_secs(),
+            screen_off_secs: default_idle_screen_off_secs(),
+            suspend_secs: default_idle_suspend_secs(),
+            suspend_on_battery_only: true,
+        }
+    }
+}
+
+impl From<KdlIdleConfig> for IdleConfig {
+    fn from(idle: KdlIdleConfig) -> Self {
+        Self {
+            lock_secs: idle.lock_secs,
+            screen_off_secs: idle.screen_off_secs,
+            suspend_secs: idle.suspend_secs,
+            suspend_on_battery_only: idle.suspend_on_battery_only,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub session: SessionSettings,
     #[serde(default)]
     pub compositor: CompositorConfig,
+    #[serde(default)]
+    pub idle: IdleConfig,
     #[serde(default)]
     pub services: Vec<ServiceConfig>,
 }
@@ -131,6 +184,7 @@ impl From<KdlSessionConfig> for Config {
                 args: s.compositor_args,
                 env: HashMap::new(),
             },
+            idle: s.idle.into(),
             services: s
                 .services
                 .into_iter()
@@ -187,62 +241,64 @@ impl Config {
             return Ok(config);
         }
 
-        // Standard search paths: prefer .kdl, fallback to .toml
-        let mut candidates = Vec::new();
-        if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME") {
-            candidates.push(
-                PathBuf::from(&xdg_config)
-                    .join("conchy")
-                    .join("session.kdl"),
-            );
-            candidates.push(
-                PathBuf::from(&xdg_config)
-                    .join("conchy")
-                    .join("session.toml"),
-            );
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            candidates.push(
-                PathBuf::from(&home)
-                    .join(".config")
-                    .join("conchy")
-                    .join("session.kdl"),
-            );
-            candidates.push(
-                PathBuf::from(&home)
-                    .join(".config")
-                    .join("conchy")
-                    .join("session.toml"),
-            );
-        }
-        candidates.push(PathBuf::from("/etc/conchy/session.kdl"));
-        candidates.push(PathBuf::from("/etc/conchy/session.toml"));
-
-        for path in candidates {
-            if path.is_file() {
-                info!("Found session configuration at: {:?}", path);
-                let content = std::fs::read_to_string(&path)
-                    .with_context(|| format!("Failed to read config file {:?}", path))?;
-
-                if path.extension().and_then(|s| s.to_str()) == Some("kdl") {
-                    let doc: KdlDocument = content
-                        .parse()
-                        .with_context(|| format!("Failed to parse KDL syntax in {:?}", path))?;
-                    let kdl_cfg = parse_session_config(&doc).with_context(|| {
-                        format!("Failed to validate KDL session config in {:?}", path)
-                    })?;
-                    return Ok(kdl_cfg.into());
-                }
-
+        // Standard search paths: layered factory defaults -> system /etc/conchy -> user ~/.config/conchy.
+        let user_kdl = user_session_path("session.kdl");
+        let user_toml = user_session_path("session.toml");
+        if user_kdl.as_ref().is_none_or(|p| !p.is_file()) {
+            if let Some(toml_path) = user_toml.filter(|p| p.is_file()) {
+                info!(
+                    "Found legacy TOML session configuration at: {:?}",
+                    toml_path
+                );
+                let content = std::fs::read_to_string(&toml_path)
+                    .with_context(|| format!("Failed to read config file {:?}", toml_path))?;
                 let config: Config = toml::from_str(&content).with_context(|| {
-                    format!("Failed to parse TOML configuration from {:?}", path)
+                    format!("Failed to parse TOML configuration from {:?}", toml_path)
                 })?;
                 return Ok(config);
             }
         }
 
-        debug!("No config file found in standard search paths. Using built-in KDL defaults.");
-        Ok(Config::default())
+        let defaults_kdl = resolve_defaults_dir().join("session.kdl");
+        let mut doc: KdlDocument = if defaults_kdl.is_file() {
+            info!("Loading factory session defaults from: {:?}", defaults_kdl);
+            let content = std::fs::read_to_string(&defaults_kdl)
+                .with_context(|| format!("Failed to read config file {:?}", defaults_kdl))?;
+            content
+                .parse()
+                .with_context(|| format!("Failed to parse KDL syntax in {:?}", defaults_kdl))?
+        } else {
+            default_session_kdl()
+                .parse()
+                .context("Failed to parse built-in session defaults")?
+        };
+
+        let sys_kdl = resolve_system_dir().join("session.kdl");
+        if sys_kdl.is_file() {
+            info!("Merging system session overrides from: {:?}", sys_kdl);
+            let content = std::fs::read_to_string(&sys_kdl)
+                .with_context(|| format!("Failed to read config file {:?}", sys_kdl))?;
+            let sys_doc: KdlDocument = content
+                .parse()
+                .with_context(|| format!("Failed to parse KDL syntax in {:?}", sys_kdl))?;
+            merge_documents_mut(&mut doc, &sys_doc);
+        }
+
+        if let Some(user_path) = user_kdl.filter(|p| p.is_file()) {
+            info!("Merging user session configuration from: {:?}", user_path);
+            let content = std::fs::read_to_string(&user_path)
+                .with_context(|| format!("Failed to read config file {:?}", user_path))?;
+            let user_doc: KdlDocument = content
+                .parse()
+                .with_context(|| format!("Failed to parse KDL syntax in {:?}", user_path))?;
+            merge_documents_mut(&mut doc, &user_doc);
+        } else {
+            debug!("No user session.kdl found; using factory defaults.");
+        }
+
+        let kdl_cfg = parse_session_config(&doc)
+            .context("Failed to validate layered KDL session configuration")?;
+        Ok(kdl_cfg.into())
     }
 
     /// Returns standard default KDL string representation
@@ -257,6 +313,25 @@ impl Config {
     }
 }
 
+fn user_session_path(file_name: &str) -> Option<PathBuf> {
+    if let Ok(xdg_config) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg_config.is_empty() {
+            return Some(PathBuf::from(xdg_config).join("conchy").join(file_name));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return Some(
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("conchy")
+                    .join(file_name),
+            );
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,9 +340,12 @@ mod tests {
     fn test_default_config_loading() {
         let config = Config::default();
         assert_eq!(config.compositor.command, "conchy-wm");
-        assert_eq!(config.services.len(), 4);
+        assert_eq!(config.idle, IdleConfig::default());
+        assert_eq!(config.services.len(), 5);
         assert_eq!(config.services[0].name, "pipewire");
         assert_eq!(config.services[2].name, "conchy-config");
+        assert_eq!(config.services[4].name, "conchy-idle");
+        assert!(config.services[4].wait_for_wayland);
     }
 
     #[test]
@@ -295,5 +373,40 @@ service "mako" {
         assert!(!config.session.autostart);
         assert_eq!(config.services.len(), 1);
         assert_eq!(config.services[0].name, "mako");
+    }
+
+    #[test]
+    fn test_layered_session_defaults_merge_user_overrides() {
+        let mut base: KdlDocument = default_session_kdl().parse().unwrap();
+        let user: KdlDocument = r#"
+session {
+    socket-wait-timeout 25
+}
+idle {
+    lock 120
+    suspend 0
+}
+service "conchy-shell" {
+    restart "never"
+}
+"#
+        .parse()
+        .unwrap();
+        merge_documents_mut(&mut base, &user);
+        let cfg: Config = parse_session_config(&base).unwrap().into();
+        assert_eq!(cfg.session.socket_wait_timeout_secs, 25);
+        assert!(cfg.session.autostart);
+        assert_eq!(cfg.idle.lock_secs, 120);
+        assert_eq!(cfg.idle.screen_off_secs, 330);
+        assert_eq!(cfg.idle.suspend_secs, 0);
+        assert!(cfg.idle.suspend_on_battery_only);
+        let shell = cfg
+            .services
+            .iter()
+            .find(|s| s.name == "conchy-shell")
+            .unwrap();
+        assert_eq!(shell.restart, RestartPolicy::Never);
+        assert_eq!(shell.command, "conchy-shell");
+        assert!(cfg.services.iter().any(|s| s.name == "pipewire"));
     }
 }

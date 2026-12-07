@@ -52,9 +52,35 @@ max_restarts = 10
 restart_window_secs = 60
 wait_for_wayland = false
 
+[idle]
+lock_secs = 300
+screen_off_secs = 330
+suspend_secs = 900
+suspend_on_battery_only = true
+
+[[services]]
+name = "conchy-config"
+command = "conchy-config"
+args = ["daemon"]
+restart = "always"
+restart_delay_ms = 1000
+max_restarts = 10
+restart_window_secs = 60
+wait_for_wayland = false
+
 [[services]]
 name = "conchy-shell"
 command = "conchy-shell"
+args = ["daemon"]
+restart = "always"
+restart_delay_ms = 1000
+max_restarts = 5
+restart_window_secs = 60
+wait_for_wayland = true
+
+[[services]]
+name = "conchy-idle"
+command = "conchy-idle"
 args = []
 restart = "always"
 restart_delay_ms = 1000

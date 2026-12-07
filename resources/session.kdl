@@ -43,3 +43,16 @@ service "conchy-shell" {
     restart "always"
     wait-for-wayland true
 }
+
+service "conchy-idle" {
+    command "conchy-idle"
+    restart "always"
+    wait-for-wayland true
+}
+
+idle {
+    lock 300
+    screen-off 330
+    suspend 900
+    suspend-on-battery-only true
+}
