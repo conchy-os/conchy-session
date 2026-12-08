@@ -67,8 +67,9 @@ impl Supervisor {
             .context("Failed to initialize XDG_RUNTIME_DIR")?;
         EnvironmentManager::setup_desktop_environment(&self.config.session.env)?;
 
-        // 2. Ensure D-Bus session bus is running
+        // 2. Ensure D-Bus session bus is running and apply pending one-shot user migrations
         DbusManager::ensure_session_bus()?;
+        crate::migrations::run_pending_user_migrations();
 
         // 3. Prepare services and open per-service rotating log files
         let mut services: Vec<TrackedService> = self
@@ -235,6 +236,8 @@ impl Supervisor {
         let mut exit_status: Option<ExitStatus> = None;
 
         info!("Session fully active. Entering supervisor monitoring loop.");
+        let has_shell = services.iter().any(|s| s.config.name == "conchy-shell");
+        let ready_task = tokio::spawn(Self::emit_ready_marker(runtime_dir.clone(), has_shell));
 
         loop {
             let poll_delay = Self::next_poll_delay(&services);
@@ -286,6 +289,7 @@ impl Supervisor {
             }
         }
 
+        ready_task.abort();
         // 11. Graceful teardown
         info!("Stopping session and all supervised processes...");
         TeardownManager::shutdown_processes(&self.tracked_pids, Duration::from_secs(3)).await?;
@@ -685,6 +689,35 @@ impl Supervisor {
             }
         }
         false
+    }
+
+    /// Emits `conchy: session ready` to logs, stdout, runtime marker file, and writable serial device.
+    async fn emit_ready_marker(runtime_dir: PathBuf, wait_for_shell_socket: bool) {
+        use std::io::Write;
+
+        if wait_for_shell_socket {
+            let shell_sock = runtime_dir.join("conchy-shell.sock");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline && !shell_sock.exists() {
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+
+        const MARKER: &str = "conchy: session ready";
+        info!("{MARKER}");
+        println!("{MARKER}");
+
+        let ready_file = env::var_os("CONCHY_READY_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| runtime_dir.join("conchy-session-ready"));
+        let _ = std::fs::write(&ready_file, format!("{MARKER}\n"));
+
+        let serial_path = env::var_os("CONCHY_SERIAL_DEVICE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/dev/ttyS0"));
+        if let Ok(mut dev) = std::fs::OpenOptions::new().write(true).open(serial_path) {
+            let _ = writeln!(dev, "\n{MARKER}");
+        }
     }
 }
 

@@ -421,3 +421,126 @@ wait_for_wayland = true
     assert!(wm_logs.contains("fake-wm stdout ready"));
     assert!(wm_logs.contains("fake-wm stderr notice"));
 }
+
+#[test]
+fn test_user_migrations_run_once_and_session_ready_marker_emitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime_dir = tmp.path().join("runtime");
+    let cfg_dir = tmp.path().join("config");
+    let state_dir = tmp.path().join("state");
+    let home_dir = tmp.path().join("home");
+    let migrations_dir = tmp.path().join("user-migrations");
+    fs::create_dir_all(&runtime_dir).unwrap();
+    fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&home_dir).unwrap();
+    fs::create_dir_all(&migrations_dir).unwrap();
+
+    // Create a shell migration script that counts invocations in state_dir.
+    let counter_file = tmp.path().join("mig-count");
+    let mig_script = migrations_dir.join("20261208-test-once.sh");
+    write_executable_script(
+        &mig_script,
+        &format!("#!/bin/sh\necho x >> \"{}\"\n", counter_file.display()),
+    );
+
+    // KDL migration must never overwrite existing config.
+    let seed = tmp.path().join("seed.kdl");
+    fs::write(&seed, "default\n").unwrap();
+    fs::create_dir_all(cfg_dir.join("conchy")).unwrap();
+    fs::write(cfg_dir.join("conchy/user.kdl"), "custom\n").unwrap();
+    fs::write(
+        migrations_dir.join("20261208-preserve.kdl"),
+        format!(
+            "copy-if-missing from=\"{}\" to=\".config/conchy/user.kdl\"\n",
+            seed.display()
+        ),
+    )
+    .unwrap();
+
+    let wayland_socket = runtime_dir.join("wayland-0");
+    let listener = UnixListener::bind(&wayland_socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ipc_socket = runtime_dir.join("conchy.wayland-0.88888.sock");
+    let _ipc_listener = UnixListener::bind(&ipc_socket).unwrap();
+    let stop_accept = Arc::new(AtomicBool::new(false));
+    let stop_accept_thread = stop_accept.clone();
+    let accept_handle = std::thread::spawn(move || {
+        while !stop_accept_thread.load(Ordering::Relaxed) {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+
+    let stop_wm_file = tmp.path().join("stop-wm");
+    let wm_script = tmp.path().join("fake-wm");
+    write_executable_script(
+        &wm_script,
+        &format!(
+            "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nexit 0\n",
+            stop_wm_file.display()
+        ),
+    );
+    let cfg_path = tmp.path().join("session.toml");
+    fs::write(
+        &cfg_path,
+        format!(
+            "[session]\nsocket_wait_timeout_secs = 5\nautostart = false\n\n[compositor]\ncommand = \"{}\"\n",
+            wm_script.display()
+        ),
+    )
+    .unwrap();
+
+    let serial_out = tmp.path().join("serial.log");
+    fs::write(&serial_out, "").unwrap();
+    let ready_out = tmp.path().join("ready-marker");
+    let fake_bus = format!("unix:path={}", tmp.path().join("unused-bus").display());
+
+    for run in 0..2 {
+        if run == 1 {
+            let _ = fs::remove_file(&stop_wm_file);
+        }
+        let child = Command::new(env!("CARGO_BIN_EXE_conchy-session"))
+            .args(["-c", cfg_path.to_str().unwrap(), "--no-autostart"])
+            .env_remove("WAYLAND_DISPLAY")
+            .env("DBUS_SESSION_BUS_ADDRESS", &fake_bus)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_CONFIG_HOME", &cfg_dir)
+            .env("XDG_STATE_HOME", &state_dir)
+            .env("HOME", &home_dir)
+            .env("CONCHY_USER_MIGRATIONS_DIR", &migrations_dir)
+            .env("CONCHY_READY_FILE", &ready_out)
+            .env("CONCHY_SERIAL_DEVICE", &serial_out)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline && !ready_out.exists() {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert!(ready_out.exists(), "run {run}: ready marker not written");
+        fs::write(&stop_wm_file, "stop").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let _ = fs::remove_file(&ready_out);
+    }
+
+    stop_accept.store(true, Ordering::Relaxed);
+    accept_handle.join().unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&counter_file).unwrap().lines().count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(cfg_dir.join("conchy/user.kdl")).unwrap(),
+        "custom\n"
+    );
+    assert!(fs::read_to_string(&serial_out)
+        .unwrap()
+        .contains("conchy: session ready"));
+}

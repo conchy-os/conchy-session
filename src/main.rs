@@ -4,6 +4,7 @@ mod config;
 mod dbus;
 mod env;
 mod logs;
+mod migrations;
 mod subreaper;
 mod supervisor;
 mod teardown;
