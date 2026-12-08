@@ -9,7 +9,8 @@ use conchy_config::{
     ast::merge_documents_mut,
     schema::session::{
         default_session_kdl, parse_session_config, IdleConfig as KdlIdleConfig,
-        SessionConfig as KdlSessionConfig,
+        SessionConfig as KdlSessionConfig, SessionRestoreConfig as KdlSessionRestoreConfig,
+        SessionRestoreMode,
     },
     store::{resolve_defaults_dir, resolve_system_dir},
 };
@@ -123,6 +124,8 @@ pub struct IdleConfig {
     pub suspend_secs: u64,
     #[serde(default = "default_true")]
     pub suspend_on_battery_only: bool,
+    #[serde(default = "default_idle_hibernate_delay_secs")]
+    pub hibernate_delay_secs: u64,
 }
 
 fn default_idle_lock_secs() -> u64 {
@@ -137,6 +140,10 @@ fn default_idle_suspend_secs() -> u64 {
     900
 }
 
+fn default_idle_hibernate_delay_secs() -> u64 {
+    10800
+}
+
 impl Default for IdleConfig {
     fn default() -> Self {
         Self {
@@ -144,6 +151,7 @@ impl Default for IdleConfig {
             screen_off_secs: default_idle_screen_off_secs(),
             suspend_secs: default_idle_suspend_secs(),
             suspend_on_battery_only: true,
+            hibernate_delay_secs: default_idle_hibernate_delay_secs(),
         }
     }
 }
@@ -155,6 +163,46 @@ impl From<KdlIdleConfig> for IdleConfig {
             screen_off_secs: idle.screen_off_secs,
             suspend_secs: idle.suspend_secs,
             suspend_on_battery_only: idle.suspend_on_battery_only,
+            hibernate_delay_secs: idle.hibernate_delay_secs,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRestoreSettings {
+    #[serde(default)]
+    pub mode: SessionRestoreMode,
+    #[serde(default = "default_restore_slot_timeout")]
+    pub slot_timeout_secs: u64,
+    #[serde(default = "default_restore_exclude")]
+    pub exclude: Vec<String>,
+}
+
+fn default_restore_slot_timeout() -> u64 {
+    20
+}
+
+fn default_restore_exclude() -> Vec<String> {
+    KdlSessionRestoreConfig::default().exclude
+}
+
+impl Default for SessionRestoreSettings {
+    fn default() -> Self {
+        let def = KdlSessionRestoreConfig::default();
+        Self {
+            mode: def.mode,
+            slot_timeout_secs: def.slot_timeout_secs,
+            exclude: def.exclude,
+        }
+    }
+}
+
+impl From<KdlSessionRestoreConfig> for SessionRestoreSettings {
+    fn from(r: KdlSessionRestoreConfig) -> Self {
+        Self {
+            mode: r.mode,
+            slot_timeout_secs: r.slot_timeout_secs,
+            exclude: r.exclude,
         }
     }
 }
@@ -167,6 +215,8 @@ pub struct Config {
     pub compositor: CompositorConfig,
     #[serde(default)]
     pub idle: IdleConfig,
+    #[serde(default)]
+    pub restore: SessionRestoreSettings,
     #[serde(default)]
     pub services: Vec<ServiceConfig>,
 }
@@ -185,6 +235,7 @@ impl From<KdlSessionConfig> for Config {
                 env: HashMap::new(),
             },
             idle: s.idle.into(),
+            restore: s.restore.into(),
             services: s
                 .services
                 .into_iter()

@@ -238,6 +238,12 @@ impl Supervisor {
         info!("Session fully active. Entering supervisor monitoring loop.");
         let has_shell = services.iter().any(|s| s.config.name == "conchy-shell");
         let ready_task = tokio::spawn(Self::emit_ready_marker(runtime_dir.clone(), has_shell));
+        let _restore_task = if self.config.restore.mode == conchy_config::SessionRestoreMode::Always
+        {
+            Some(tokio::spawn(Self::maybe_trigger_session_restore()))
+        } else {
+            None
+        };
 
         loop {
             let poll_delay = Self::next_poll_delay(&services);
@@ -719,6 +725,43 @@ impl Supervisor {
             let _ = writeln!(dev, "\n{MARKER}");
         }
     }
+
+    async fn maybe_trigger_session_restore() {
+        let Some(sock) = env::var_os("CONCHY_SOCKET")
+            .or_else(|| env::var_os("NIRI_SOCKET"))
+            .map(PathBuf::from)
+        else {
+            return;
+        };
+        let state_home = env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")));
+        let Some(layout_path) = state_home.map(|p| p.join("conchy/session-layout.json")) else {
+            return;
+        };
+        if !layout_path.is_file() {
+            return;
+        }
+        if let Err(err) = trigger_session_restore_on_socket(&sock).await {
+            warn!("Automatic session layout restore skipped: {err:#}");
+        }
+    }
+}
+
+/// Sends `RestoreSessionLayout { launch: true }` over the compositor IPC socket.
+pub async fn trigger_session_restore_on_socket(socket_path: &Path) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket_path)
+        .await
+        .with_context(|| format!("failed to connect to {}", socket_path.display()))?;
+    stream
+        .write_all(b"{\"RestoreSessionLayout\":{\"launch\":true}}\n")
+        .await
+        .context("failed to write RestoreSessionLayout IPC request")?;
+    stream.flush().await?;
+    Ok(())
 }
 
 /// Formats a Unix `ExitStatus` with exit code or signal name and core-dump flag.
