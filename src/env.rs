@@ -142,7 +142,32 @@ mod tests {
         EnvironmentManager::setup_desktop_environment(&custom).expect("Setup should succeed");
 
         assert_eq!(env::var("XDG_CURRENT_DESKTOP").unwrap(), "conchy");
+        assert_eq!(env::var("XDG_SESSION_DESKTOP").unwrap(), "conchy");
         assert_eq!(env::var("XDG_SESSION_TYPE").unwrap(), "wayland");
+        assert_eq!(env::var("DESKTOP_SESSION").unwrap(), "conchy");
         assert_eq!(env::var("CONCHY_TEST_VAR").unwrap(), "active");
+    }
+
+    #[test]
+    fn test_core_activation_vars_include_desktop_and_ipc_socket() {
+        EnvironmentManager::setup_desktop_environment(&HashMap::new())
+            .expect("Setup should succeed");
+        env::set_var("CONCHY_SOCKET", "/run/user/1000/conchy.wayland-1.42.sock");
+
+        let vars: HashMap<String, String> = EnvironmentManager::get_core_activation_vars()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            vars.get("XDG_CURRENT_DESKTOP").map(String::as_str),
+            Some("conchy")
+        );
+        assert_eq!(
+            vars.get("XDG_SESSION_DESKTOP").map(String::as_str),
+            Some("conchy")
+        );
+        assert_eq!(
+            vars.get("CONCHY_SOCKET").map(String::as_str),
+            Some("/run/user/1000/conchy.wayland-1.42.sock")
+        );
     }
 }
