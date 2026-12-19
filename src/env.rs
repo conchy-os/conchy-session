@@ -153,6 +153,7 @@ mod tests {
         EnvironmentManager::setup_desktop_environment(&HashMap::new())
             .expect("Setup should succeed");
         env::set_var("CONCHY_SOCKET", "/run/user/1000/conchy.wayland-1.42.sock");
+        env::set_var("DISPLAY", ":37");
 
         let vars: HashMap<String, String> = EnvironmentManager::get_core_activation_vars()
             .into_iter()
@@ -169,5 +170,6 @@ mod tests {
             vars.get("CONCHY_SOCKET").map(String::as_str),
             Some("/run/user/1000/conchy.wayland-1.42.sock")
         );
+        assert_eq!(vars.get("DISPLAY").map(String::as_str), Some(":37"));
     }
 }

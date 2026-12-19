@@ -186,20 +186,30 @@ impl Supervisor {
         };
 
         info!("Wayland compositor is ready on {}", socket_name);
-        if WaylandWatcher::export_compositor_ipc(
+        let compositor_ipc = WaylandWatcher::export_compositor_ipc(
             &runtime_dir,
             &socket_name,
             compositor_pid,
             Duration::from_secs(self.config.session.socket_wait_timeout_secs.min(5)),
         )
-        .await
-        .is_none()
-        {
+        .await;
+        if compositor_ipc.is_none() {
             warn!("Compositor IPC socket not found: CONCHY_SOCKET is not set for services");
         }
+        WaylandWatcher::export_xwayland_display(
+            compositor_pid,
+            compositor_ipc.as_deref(),
+            Duration::from_secs(self.config.session.socket_wait_timeout_secs.min(2)),
+        )
+        .await;
 
         // 7. Synchronize environment with D-Bus activation
-        let activation_vars = EnvironmentManager::get_core_activation_vars();
+        let mut activation_vars = EnvironmentManager::get_core_activation_vars();
+        if compositor_ipc.is_some() && env::var_os("DISPLAY").is_none() {
+            // UpdateActivationEnvironment cannot remove a key from a bus
+            // reused from an earlier session. An empty value clears it.
+            activation_vars.push(("DISPLAY".to_string(), String::new()));
+        }
         if let Err(e) = DbusManager::update_activation_environment(&activation_vars).await {
             warn!("Failed to synchronize D-Bus activation environment: {}", e);
         }
