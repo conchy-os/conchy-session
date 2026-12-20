@@ -99,6 +99,10 @@ impl EnvironmentManager {
     /// Returns list of key-value pairs representing the core session environment to sync to D-Bus
     pub fn get_core_activation_vars() -> Vec<(String, String)> {
         let tracked_keys = [
+            "LANG",
+            "LANGUAGE",
+            "LC_MESSAGES",
+            "LC_TIME",
             "XDG_CURRENT_DESKTOP",
             "XDG_SESSION_DESKTOP",
             "XDG_SESSION_TYPE",
