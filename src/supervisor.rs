@@ -45,7 +45,17 @@ pub struct Supervisor {
 }
 
 impl Supervisor {
-    pub fn new(config: Config) -> Self {
+    pub fn new(mut config: Config) -> Self {
+        // Only the main compositor owns the screen cast and window list bus names.
+        let wm = &mut config.compositor;
+        if std::path::Path::new(&wm.command).ends_with("conchy-wm")
+            && !wm
+                .args
+                .iter()
+                .any(|arg| matches!(arg.as_str(), "--session" | "--greeter"))
+        {
+            wm.args.insert(0, "--session".into());
+        }
         Self {
             config,
             tracked_pids: Vec::new(),
@@ -936,4 +946,17 @@ mod tests {
         assert!(text.contains("[Demo App] autostart-out"));
         assert!(text.contains("[Demo App] autostart-err"));
     }
+}
+
+#[test]
+fn desktop_owns_cast_services_once() {
+    let mut cfg = Config::default();
+    cfg.compositor.command = "/usr/bin/conchy-wm".into();
+    let cfg = Supervisor::new(cfg).config;
+    assert_eq!(cfg.compositor.args, ["--session"]);
+    let mut cfg = Supervisor::new(cfg).config;
+    assert_eq!(cfg.compositor.args, ["--session"]);
+    cfg.compositor.command = "other".into();
+    cfg.compositor.args.clear();
+    assert!(Supervisor::new(cfg).config.compositor.args.is_empty());
 }
