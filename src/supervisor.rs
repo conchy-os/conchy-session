@@ -206,6 +206,16 @@ impl Supervisor {
         if compositor_ipc.is_none() {
             warn!("Compositor IPC socket not found: CONCHY_SOCKET is not set for services");
         }
+
+        // 7. Launch post-Wayland services (awww-daemon, conchy-shell, conchy-idle)
+        // immediately so Xwayland's startup wait does not stall the desktop shell.
+        for s in services.iter_mut() {
+            if s.config.wait_for_wayland {
+                Self::spawn_service(s, &mut self.tracked_pids, &mut log_pumps);
+            }
+        }
+
+        // 8. Export Xwayland DISPLAY and synchronize D-Bus activation environment.
         WaylandWatcher::export_xwayland_display(
             compositor_pid,
             compositor_ipc.as_deref(),
@@ -213,7 +223,6 @@ impl Supervisor {
         )
         .await;
 
-        // 7. Synchronize environment with D-Bus activation
         let mut activation_vars = EnvironmentManager::get_core_activation_vars();
         if compositor_ipc.is_some() && env::var_os("DISPLAY").is_none() {
             // UpdateActivationEnvironment cannot remove a key from a bus
@@ -222,13 +231,6 @@ impl Supervisor {
         }
         if let Err(e) = DbusManager::update_activation_environment(&activation_vars).await {
             warn!("Failed to synchronize D-Bus activation environment: {}", e);
-        }
-
-        // 8. Launch post-Wayland services (e.g. conchy-shell, notification daemon)
-        for s in services.iter_mut() {
-            if s.config.wait_for_wayland {
-                Self::spawn_service(s, &mut self.tracked_pids, &mut log_pumps);
-            }
         }
 
         // 9. Launch XDG autostart apps if enabled, capturing output into autostart.log

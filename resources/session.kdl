@@ -43,6 +43,12 @@ service "conchy-config" {
     wait-for-wayland false
 }
 
+service "awww-daemon" {
+    command "awww-daemon"
+    restart "always"
+    wait-for-wayland true
+}
+
 service "conchy-shell" {
     command "conchy-shell"
     args "daemon"

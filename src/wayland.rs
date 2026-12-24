@@ -63,7 +63,7 @@ impl WaylandWatcher {
                 }
             }
 
-            sleep(Duration::from_millis(50)).await;
+            sleep(Duration::from_millis(15)).await;
         }
 
         bail!(
@@ -114,7 +114,7 @@ impl WaylandWatcher {
             if std::time::Instant::now() >= deadline {
                 return None;
             }
-            sleep(Duration::from_millis(50)).await;
+            sleep(Duration::from_millis(15)).await;
         }
     }
 

@@ -14,12 +14,13 @@ use clap::Parser;
 use cli::{Cli, Commands};
 use config::Config;
 use logs::SharedRotatingWriter;
+use std::io::IsTerminal;
 use std::process::ExitCode;
 use supervisor::Supervisor;
 use tracing::{error, info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, Layer};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -57,7 +58,10 @@ async fn main() -> ExitCode {
         None
     };
 
-    init_tracing(filter, session_writer);
+    let quiet_tty = session_writer.is_some()
+        && std::io::stderr().is_terminal()
+        && std::env::var_os("RUST_LOG").is_none();
+    init_tracing(filter, session_writer, quiet_tty);
 
     if let Some(err) = session_log_error {
         warn!("{}", err);
@@ -113,13 +117,45 @@ async fn main() -> ExitCode {
             }
         }
         Err(e) => {
+            if quiet_tty {
+                eprint!("\x1b[?25h");
+            }
             error!("Session failed with error: {:#}", e);
             ExitCode::FAILURE
         }
     }
 }
 
-fn init_tracing(filter: EnvFilter, session_writer: Option<SharedRotatingWriter>) {
+fn init_tracing(
+    filter: EnvFilter,
+    session_writer: Option<SharedRotatingWriter>,
+    quiet_tty: bool,
+) {
+    if quiet_tty {
+        // Clear any leftover boot/greeter text and hide cursor on VT handoff.
+        eprint!("\x1b[2J\x1b[H\x1b[?25l");
+        let stderr_layer = tracing_subscriber::fmt::layer()
+            .with_timer(logs::LocalTime)
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .with_filter(tracing_subscriber::filter::LevelFilter::ERROR);
+
+        let file_layer = session_writer.map(|writer| {
+            tracing_subscriber::fmt::layer()
+                .with_timer(logs::LocalTime)
+                .with_writer(writer)
+                .with_target(false)
+                .with_ansi(false)
+                .with_filter(filter)
+        });
+
+        tracing_subscriber::registry()
+            .with(stderr_layer)
+            .with(file_layer)
+            .init();
+        return;
+    }
+
     let stderr_layer = tracing_subscriber::fmt::layer()
         .with_timer(logs::LocalTime)
         .with_writer(std::io::stderr)
