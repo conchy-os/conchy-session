@@ -72,8 +72,10 @@ impl EnvironmentManager {
             ("XDG_SESSION_TYPE", "wayland"),
             ("DESKTOP_SESSION", "conchy"),
             ("QT_QPA_PLATFORM", "wayland;xcb"),
+            ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
             ("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1"),
             ("GDK_BACKEND", "wayland,x11,*"),
+            ("GTK_USE_PORTAL", "1"),
             ("SDL_VIDEODRIVER", "wayland"),
             ("CLUTTER_BACKEND", "wayland"),
             ("MOZ_ENABLE_WAYLAND", "1"),
@@ -111,7 +113,9 @@ impl EnvironmentManager {
             "DISPLAY",
             "XDG_RUNTIME_DIR",
             "QT_QPA_PLATFORM",
+            "QT_QPA_PLATFORMTHEME",
             "GDK_BACKEND",
+            "GTK_USE_PORTAL",
             "MOZ_ENABLE_WAYLAND",
             "ELECTRON_OZONE_PLATFORM_HINT",
             "CONCHY_SOCKET",
@@ -149,6 +153,11 @@ mod tests {
         assert_eq!(env::var("XDG_SESSION_DESKTOP").unwrap(), "conchy");
         assert_eq!(env::var("XDG_SESSION_TYPE").unwrap(), "wayland");
         assert_eq!(env::var("DESKTOP_SESSION").unwrap(), "conchy");
+        assert_eq!(
+            env::var("QT_QPA_PLATFORMTHEME").unwrap(),
+            "xdgdesktopportal"
+        );
+        assert_eq!(env::var("GTK_USE_PORTAL").unwrap(), "1");
         assert_eq!(env::var("CONCHY_TEST_VAR").unwrap(), "active");
     }
 
@@ -174,6 +183,11 @@ mod tests {
             vars.get("CONCHY_SOCKET").map(String::as_str),
             Some("/run/user/1000/conchy.wayland-1.42.sock")
         );
+        assert_eq!(
+            vars.get("QT_QPA_PLATFORMTHEME").map(String::as_str),
+            Some("xdgdesktopportal")
+        );
+        assert_eq!(vars.get("GTK_USE_PORTAL").map(String::as_str), Some("1"));
         assert_eq!(vars.get("DISPLAY").map(String::as_str), Some(":37"));
     }
 }
