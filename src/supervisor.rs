@@ -46,6 +46,10 @@ pub struct Supervisor {
 
 impl Supervisor {
     pub fn new(mut config: Config) -> Self {
+        Self::select_wallpaper(
+            &mut config.services,
+            Self::check_binary_exists("conchy-wallpaper"),
+        );
         // Only the main compositor owns the screen cast and window list bus names.
         let wm = &mut config.compositor;
         if std::path::Path::new(&wm.command).ends_with("conchy-wm")
@@ -60,6 +64,31 @@ impl Supervisor {
             config,
             tracked_pids: Vec::new(),
             log_dir: resolve_log_dir(),
+        }
+    }
+
+    // Older factory and user KDL files can both contain the stock awww
+    // service. Resolve it in memory so upgrades need no edits in HOME.
+    fn select_wallpaper(services: &mut Vec<ServiceConfig>, installed: bool) {
+        let native = services
+            .iter()
+            .any(|s| s.enabled && Path::new(&s.command).ends_with("conchy-wallpaper"));
+        let stock = |s: &ServiceConfig| {
+            s.name == "awww-daemon"
+                && s.command == "awww-daemon"
+                && s.args.is_empty()
+                && s.env.is_empty()
+                && s.wait_for_wayland
+                && s.enabled
+        };
+        if native {
+            services.retain(|s| !stock(s));
+        } else if installed {
+            if let Some(s) = services.iter_mut().find(|s| stock(s)) {
+                s.name = "conchy-wallpaper".into();
+                s.command = s.name.clone();
+                s.args.push("daemon".into());
+            }
         }
     }
 
@@ -207,7 +236,7 @@ impl Supervisor {
             warn!("Compositor IPC socket not found: CONCHY_SOCKET is not set for services");
         }
 
-        // 7. Launch post-Wayland services (awww-daemon, conchy-shell, conchy-idle)
+        // 7. Launch post-Wayland services (wallpaper, conchy-shell, conchy-idle)
         // immediately so Xwayland's startup wait does not stall the desktop shell.
         for s in services.iter_mut() {
             if s.config.wait_for_wayland {
@@ -704,14 +733,19 @@ impl Supervisor {
     }
 
     fn check_binary_exists(cmd: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = |path: &Path| {
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
         let p = Path::new(cmd);
         if p.is_absolute() {
-            return p.is_file();
+            return executable(p);
         }
 
         if let Ok(path_var) = env::var("PATH") {
             for dir in env::split_paths(&path_var) {
-                if dir.join(cmd).is_file() {
+                if executable(&dir.join(cmd)) {
                     return true;
                 }
             }
@@ -948,6 +982,33 @@ mod tests {
         assert!(text.contains("[Demo App] autostart-out"));
         assert!(text.contains("[Demo App] autostart-err"));
     }
+}
+
+#[test]
+fn upgrades_only_the_stock_wallpaper_service_once() {
+    let doc = include_str!("../resources/session.kdl").parse().unwrap();
+    let cfg: Config = conchy_config::schema::session::parse_session_config(&doc)
+        .unwrap()
+        .into();
+    let stock = cfg
+        .services
+        .into_iter()
+        .find(|s| s.name == "awww-daemon")
+        .unwrap();
+    let mut list = vec![stock.clone()];
+    Supervisor::select_wallpaper(&mut list, false);
+    assert_eq!(list[0].command, "awww-daemon");
+    Supervisor::select_wallpaper(&mut list, true);
+    assert_eq!(list[0].command, "conchy-wallpaper");
+    assert_eq!(list[0].args, ["daemon"]);
+    assert_eq!(list[0].restart, RestartPolicy::Always);
+    list.push(stock.clone());
+    Supervisor::select_wallpaper(&mut list, true);
+    assert_eq!(list.len(), 1);
+    let mut custom = vec![stock];
+    custom[0].args.push("--no-cache".into());
+    Supervisor::select_wallpaper(&mut custom, true);
+    assert_eq!(custom[0].command, "awww-daemon");
 }
 
 #[test]

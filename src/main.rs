@@ -126,11 +126,7 @@ async fn main() -> ExitCode {
     }
 }
 
-fn init_tracing(
-    filter: EnvFilter,
-    session_writer: Option<SharedRotatingWriter>,
-    quiet_tty: bool,
-) {
+fn init_tracing(filter: EnvFilter, session_writer: Option<SharedRotatingWriter>, quiet_tty: bool) {
     if quiet_tty {
         // Clear any leftover boot/greeter text and hide cursor on VT handoff.
         eprint!("\x1b[2J\x1b[H\x1b[?25l");
