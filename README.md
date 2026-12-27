@@ -1,18 +1,21 @@
-# conchy-session
+# Conchy Session
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange.svg)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20(Void%20%2F%20Arch%20%2F%20Wayland)-green.svg)]()
+Сеанс Wayland начинается с запуска композитора и служб. Conchy Session готовит окружение D-Bus, дожидается сокета Wayland и запускает приложения автозагрузки. Если служба завершится, её дальнейший запуск определит политика в `session.kdl`.
 
-**`conchy-session`** — лёгкий, надёжный и быстрый оркестратор пользовательской сессии Wayland и супервизор процессов для **Conchy OS** (модель *rolling release*: без фиксированных версий и нумерованных релизов, пакеты собираются из `main` по дате) и **Void Linux** (вторичная цель — **Arch Linux**).
+[Conchy OS](https://github.com/conchy-os/conchy-os) · [Композитор](https://github.com/conchy-os/conchy-wm) · [Настройки](https://github.com/conchy-os/conchy-config) · [Диагностика](https://github.com/conchy-os/conchy-doctor)
 
-Разработан для полностью независимой работы от `systemd --user` в окружениях на базе `runit` или `seatd`. Обеспечивает подготовку окружения сессии, фазовый запуск композитора и сервисов с автоматическим перезапуском, синхронизацию с D-Bus, обработку XDG Autostart и чистое завершение дочерних процессов без зомби.
+## Проверка без запуска сеанса
 
----
+```sh
+conchy-session --dry-run
+conchy-session --dump-default-config
+```
 
-## 🌟 Ключевые возможности
+[Настройки сеанса](resources/session.kdl) · [Журналы](#просмотр-и-отслеживание-логов) · [Сборка](#сборка)
 
-1. **Полная независимость от `systemd` (`runit` / `seatd` ready)**:
+## Порядок запуска и контроль служб
+
+1. **Подготовка окружения**:
    - Не требует `systemd --user`, `logind` или `systemctl import-environment`.
    - Проверяет и инициализирует `XDG_RUNTIME_DIR` (существующий каталог с правами `0700`, `/run/user/<uid>` или резервный `/tmp/conchy-runtime-<uid>` с правами `0700`).
    - Включает режим Linux Subreaper (`prctl(PR_SET_CHILD_SUBREAPER, 1)`): отсоединившиеся дочерние демоны и приложения переподчиняются процессу `conchy-session`, гарантируя сбор зомби-процессов.
@@ -31,7 +34,7 @@
      - В группе `wait-for-wayland true` обои и `conchy-idle` запускаются сразу после готовности Wayland. Перед запуском `conchy-shell` и остальных служб сессия определяет `DISPLAY` текущего композитора и синхронизирует окружение D-Bus. Так приложения X11, в том числе Steam, получают правильный дисплей при первом запуске из меню. Если композитор Conchy работает без XWayland, сессия очищает унаследованный `DISPLAY`.
    - **Политики перезапуска (`RestartPolicy`)**:
      - `always`, `on-failure`, `never`.
-     - Защита от бесконечного цикла падений (*Crash loop protection*): в конфигурации `session.kdl` действуют встроенные лимиты — до `10` перезапусков в окне `60` с с задержкой `1000` мс (в legacy-формате `session.toml` эти параметры задаются явно).
+     - Защита от бесконечного цикла падений (*Crash loop protection*): в конфигурации `session.kdl` действуют встроенные лимиты — до `10` перезапусков в окне `60` секунд с задержкой в одну секунду (в legacy-формате `session.toml` эти параметры задаются явно).
    - **Журналирование без `journald`**:
      - Каталог `$XDG_STATE_HOME/conchy/logs/` (по умолчанию `~/.local/state/conchy/logs/`, права `0700` на каталог и `0600` на файлы).
      - Журнал самого оркестратора (`session.log`) фиксирует старт/остановку служб, причины завершения с кодом/сигналом (`SIGSEGV`, `SIGABRT` и т. д.), счётчики перезапусков и срабатывание защиты от цикла падений.
@@ -42,14 +45,14 @@
    - Сканирует `$XDG_CONFIG_HOME/autostart` (иначе `~/.config/autostart`), `$XDG_CONFIG_DIRS/autostart` и `/etc/xdg/autostart` с перекрытием одноимённых файлов по приоритету каталогов.
    - Поддерживает `Type=Application`, `Hidden=true`, `OnlyShowIn` (учитывает `conchy` и `wlroots`), `NotShowIn` (исключает `conchy`), `TryExec`, а также фильтрацию полевых макросов вроде `%u` и `%f`.
 
-5. **Изящное и чистое завершение (`Graceful Teardown`)**:
+5. **Завершение сеанса**:
    - Завершение композитора (`conchy-wm`) или сигналы `SIGTERM`, `SIGINT`, `SIGHUP` автоматически инициируют выход из сессии.
    - Отправляет `SIGTERM` всем отслеживаемым дочерним процессам с ожиданием до `3` секунд перед `SIGKILL` (`2` секунды при таймауте запуска композитора).
    - Собирает всех зомби через `waitpid(-1, ..., WNOHANG)`.
 
 ---
 
-## 🚀 Быстрый старт и CLI
+## Быстрый старт и CLI
 
 ### Сборка
 
@@ -74,7 +77,7 @@ conchy-session
 ```bash
 conchy-session --compositor /usr/bin/conchy-wm
 # или с аргументами:
-conchy-session --compositor "conchy-wm --verbose"
+conchy-session --compositor "conchy-wm --config /etc/conchy/wm.kdl"
 ```
 
 ### Проверка конфигурации (Dry-Run)
@@ -117,66 +120,21 @@ conchy-session logs conchy-shell -n 0
 
 ---
 
-## ⚙️ Конфигурация (`session.kdl`)
+## Конфигурация (`session.kdl`)
 
-Основной формат конфигурации — **KDL** (`session.kdl`), схема которого определена в `conchy-config`. Старый формат `session.toml` (`resources/session.toml`) оставлен исключительно как **legacy fallback** для обратной совместимости и больше не рекомендуется для новых установок.
+При запуске без `--config` [загрузчик](src/config.rs) объединяет настройки по порядку. Пользовательские значения имеют приоритет.
 
-Файл конфигурации ищется в следующем порядке:
-1. Явный путь, переданный через `-c` / `--config <FILE>`
-2. `$XDG_CONFIG_HOME/conchy/session.kdl` (legacy fallback: `$XDG_CONFIG_HOME/conchy/session.toml`)
-3. `~/.config/conchy/session.kdl` (legacy fallback: `~/.config/conchy/session.toml`)
-4. `/etc/conchy/session.kdl` (legacy fallback: `/etc/conchy/session.toml`)
-5. Встроенная KDL-конфигурация по умолчанию
+| Слой | Файл |
+| --- | --- |
+| Значения из пакета | `/usr/share/conchy/defaults/session.kdl` или встроенный шаблон |
+| Системные параметры | `/etc/conchy/session.kdl` |
+| Настройки пользователя | `$XDG_CONFIG_HOME/conchy/session.kdl`, обычно `~/.config/conchy/session.kdl` |
 
-Вывести дефолтную KDL-конфигурацию:
+Если пользовательского `session.kdl` нет, но сохранился `session.toml`, загрузчик читает этот старый файл отдельно. Через `--config` можно передать один файл без объединения слоёв.
 
-```bash
-mkdir -p ~/.config/conchy
-conchy-session --dump-default-config > ~/.config/conchy/session.kdl
-```
-
-Пример актуальной конфигурации по умолчанию (совпадает с выводом `conchy-session --dump-default-config` и [`resources/session.kdl`](resources/session.kdl)):
+Полный [пример `session.kdl`](resources/session.kdl) хранится рядом с исходниками. Для просмотра встроенного шаблона используйте `conchy-session --dump-default-config`. В примере ниже оболочка запускается после появления Wayland и перезапускается при завершении.
 
 ```kdl
-// ==============================================================================
-// Conchy OS - Wayland User Session Configuration
-// Location: ~/.config/conchy/session.kdl or /etc/conchy/session.kdl
-// ==============================================================================
-
-session {
-    socket-wait-timeout 10
-    autostart true
-}
-
-env {
-    XCURSOR_SIZE "24"
-}
-
-compositor "conchy-wm"
-
-// ==============================================================================
-// Supervised Services (restarted automatically on crash)
-// ==============================================================================
-
-service "pipewire" {
-    command "pipewire"
-    restart "always"
-    wait-for-wayland false
-}
-
-service "wireplumber" {
-    command "wireplumber"
-    restart "always"
-    wait-for-wayland false
-}
-
-service "conchy-config" {
-    command "conchy-config"
-    args "daemon"
-    restart "always"
-    wait-for-wayland false
-}
-
 service "conchy-shell" {
     command "conchy-shell"
     args "daemon"
@@ -194,7 +152,7 @@ service "conchy-shell" {
 
 ---
 
-## 🖥 Интеграция с дисплейными менеджерами
+## Интеграция с дисплейными менеджерами
 
 Скопируйте [`resources/conchy.desktop`](resources/conchy.desktop) в `/usr/share/wayland-sessions/conchy.desktop`:
 
@@ -212,6 +170,6 @@ Keywords=wayland;compositor;scrolling;session;conchy;
 
 ---
 
-## 📄 Лицензия
+## Лицензия
 
 GPL-3.0-or-later (см. [`LICENSE`](LICENSE)).
