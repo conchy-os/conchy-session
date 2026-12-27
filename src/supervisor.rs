@@ -236,10 +236,19 @@ impl Supervisor {
             warn!("Compositor IPC socket not found: CONCHY_SOCKET is not set for services");
         }
 
-        // 7. Launch post-Wayland services (wallpaper, conchy-shell, conchy-idle)
-        // immediately so Xwayland's startup wait does not stall the desktop shell.
+        // 7. The wallpaper and idle listener can start on Wayland alone.
+        // Launchers inherit their environment once, so they must wait until
+        // DISPLAY has been resolved (or cleared on Wayland-only sessions).
+        let wayland_only = |service: &TrackedService| {
+            matches!(
+                Path::new(&service.config.command)
+                    .file_name()
+                    .and_then(|name| name.to_str()),
+                Some("conchy-wallpaper" | "awww-daemon" | "conchy-idle")
+            )
+        };
         for s in services.iter_mut() {
-            if s.config.wait_for_wayland {
+            if s.config.wait_for_wayland && wayland_only(s) {
                 Self::spawn_service(s, &mut self.tracked_pids, &mut log_pumps);
             }
         }
@@ -260,6 +269,12 @@ impl Supervisor {
         }
         if let Err(e) = DbusManager::update_activation_environment(&activation_vars).await {
             warn!("Failed to synchronize D-Bus activation environment: {}", e);
+        }
+
+        for s in services.iter_mut() {
+            if s.config.wait_for_wayland && !wayland_only(s) {
+                Self::spawn_service(s, &mut self.tracked_pids, &mut log_pumps);
+            }
         }
 
         // 9. Launch XDG autostart apps if enabled, capturing output into autostart.log

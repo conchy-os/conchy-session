@@ -288,7 +288,7 @@ fn test_session_captures_service_output_restart_reasons_and_crash_loop() {
     let shell_script = tmp.path().join("fake-shell");
     write_executable_script(
         &shell_script,
-        "#!/bin/sh\necho \"shell stdout booting socket=$CONCHY_SOCKET niri=$NIRI_SOCKET\"\necho 'shell stderr fatal error' >&2\nexit 42\n",
+        "#!/bin/sh\necho \"shell stdout booting socket=$CONCHY_SOCKET niri=$NIRI_SOCKET display=${DISPLAY-unset}\"\necho 'shell stderr fatal error' >&2\nexit 42\n",
     );
 
     let sig_script = tmp.path().join("fake-sig");
@@ -333,6 +333,9 @@ wait_for_wayland = true
     let mut child = Command::new(env!("CARGO_BIN_EXE_conchy-session"))
         .args(["-c", cfg_path.to_str().unwrap(), "--no-autostart"])
         .env_remove("WAYLAND_DISPLAY")
+        // The mock compositor has no X11 socket. Even the first shell must
+        // start after display discovery clears a previous session's DISPLAY.
+        .env("DISPLAY", ":stale")
         .env("DBUS_SESSION_BUS_ADDRESS", &fake_bus)
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("XDG_CONFIG_HOME", &cfg_dir)
@@ -390,6 +393,12 @@ wait_for_wayland = true
     let shell_logs = String::from_utf8_lossy(&shell_logs_cmd.stdout);
     let expected_ipc = ipc_socket.to_string_lossy().into_owned();
     assert!(shell_logs.contains(&format!("socket={expected_ipc} niri={expected_ipc}")));
+    let first_start = shell_logs
+        .lines()
+        .find(|line| line.contains("shell stdout booting"))
+        .unwrap();
+    assert!(first_start.contains("display=unset"), "{first_start}");
+    assert!(!shell_logs.contains("display=:stale"));
     assert!(shell_logs.contains("shell stderr fatal error"));
     assert!(shell_logs.contains("exited with non-zero code 42"));
     assert!(shell_logs.contains("scheduling restart #1 (1/2 in 60s window)"));
